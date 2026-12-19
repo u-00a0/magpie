@@ -169,21 +169,27 @@ static BOOL toolbarRounder(NSWindow *w) {
 	return r < 0 || pr < 0 || r - pr >= 0.5;
 }
 
-// The Mac's title bar with no toolbar (the design of macOS 26). The main
-// window has an empty toolbar only to inset the traffic lights into the
-// page's header (MacTitleBarHiddenInset), and on macOS 26, in that design, a
-// window with a toolbar has the larger corners of one: the size of Finder's,
-// where every other window with a plain title bar has smaller ones
-// (TextEdit's, and an Electron app's that insets its lights by moving them).
+// The main window has an empty toolbar only to inset the traffic lights
+// into the page's header (MacTitleBarHiddenInset). On macOS 15 the automatic
+// style centres them 19pt below the top. The unified style puts them at
+// 26pt, level with the logo in both the header and the sidebar.
+//
+// In the design of macOS 26 a window with a toolbar has larger corners
+// (Finder's) than one with a plain title bar (TextEdit's).
 // The toolbar is taken off, and the lights are kept where it had them, so
-// the header still fits them. The window is left as it was where a toolbar
-// doesn't change the corners: in the earlier design (see designOf26), and
+// the header still fits them. The toolbar stays where it doesn't change
+// the corners: in the earlier design (see designOf26), and
 // on macOS 27, which gives a toolbar's window a plain title bar's corners
 // (toolbarRounder); with its lights on the right (a right-to-left language);
 // or with a title bar not laid out as expected.
 static void insetLights(void *p) {
-	if (!designOf26()) return;
 	NSWindow *w = (NSWindow *)p;
+	if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 15) {
+		if (w.toolbar != nil && w.toolbarStyle != NSWindowToolbarStyleUnified)
+			w.toolbarStyle = NSWindowToolbarStyleUnified;
+		return;
+	}
+	if (!designOf26()) return;
 	if (w.toolbar == nil || objc_getAssociatedObject(w, &lightsKey) != nil) return;
 	if (!toolbarRounder(w)) return;
 	if (w.windowTitlebarLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft) return;

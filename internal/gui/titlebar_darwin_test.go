@@ -9,24 +9,27 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"golang.org/x/sys/unix"
 
 	"github.com/yetone/magpie/internal/gui/windowshape"
 )
 
 // titlebarRun is what the separate process measured: the main window, one
-// with a plain title bar and one with the toolbar (the main window's as it
-// was), at each stage, the main window and the toolbar one as AppKit draws
+// with a plain title bar and one with the reference toolbar at each
+// stage, the main window and the toolbar one as AppKit draws
 // a new system appearance, how many window drags a first press Y points
 // below the top of each began, and how far below the top a sheet on each
 // begins.
 type titlebarRun struct {
-	Stages []struct {
+	MacOS15 bool
+	Stages  []struct {
 		Name                 string
 		Main, Plain, Toolbar windowshape.Shape
 	}
@@ -76,6 +79,19 @@ func checkMainWindowCorners(t *testing.T, sdk uint32) {
 	var run titlebarRun
 	measureWindows(t, sdk, "corners", &run)
 	near := func(a, b float64) bool { return math.Abs(a-b) < 0.5 }
+	checkLights := func(stage string, main, toolbar windowshape.Shape) {
+		t.Helper()
+		for i, m := range main.Lights {
+			// The logo's centre is 26pt below the top in either navigation
+			// layout. Check it independently of AppKit's reference toolbar.
+			if run.MacOS15 && math.Abs(m[1]-26) > 0.5 {
+				t.Errorf("%s: traffic light %d is %.2fpt below the top, want 26pt at the logo's centre", stage, i+1, m[1])
+			}
+			if tb := toolbar.Lights[i]; !near(m[0], tb[0]) || !near(m[1], tb[1]) {
+				t.Errorf("%s: traffic light %d at %v (x, y from the top left), the toolbar had it at %v", stage, i+1, m, tb)
+			}
+		}
+	}
 	for _, s := range run.Stages {
 		t.Logf("%s: corners %.2fpt (plain %.2f, toolbar %.2f), lights %v (toolbar %v), title bar %.0fpt (toolbar %.0f), toolbar kept %v, title bar menu %q (toolbar %q)", s.Name,
 			s.Main.Radius, s.Plain.Radius, s.Toolbar.Radius, s.Main.Lights, s.Toolbar.Lights, s.Main.Titlebar, s.Toolbar.Titlebar, s.Main.Toolbar,
@@ -93,11 +109,7 @@ func checkMainWindowCorners(t *testing.T, sdk uint32) {
 			t.Errorf("%s: corners of %.2fpt; a window with a plain title bar has %.2fpt, one with a toolbar %.2fpt",
 				s.Name, s.Main.Radius, s.Plain.Radius, s.Toolbar.Radius)
 		}
-		for l := range 3 {
-			if m, tb := s.Main.Lights[l], s.Toolbar.Lights[l]; !near(m[0], tb[0]) || !near(m[1], tb[1]) {
-				t.Errorf("%s: traffic light %d at %v (x, y from the top left), the toolbar had it at %v", s.Name, l+1, m, tb)
-			}
-		}
+		checkLights(s.Name, s.Main, s.Toolbar)
 		if !near(s.Main.Titlebar, s.Toolbar.Titlebar) {
 			t.Errorf("%s: a title bar %.0fpt tall, the toolbar's was %.0fpt", s.Name, s.Main.Titlebar, s.Toolbar.Titlebar)
 		}
@@ -121,12 +133,7 @@ func checkMainWindowCorners(t *testing.T, sdk uint32) {
 	}
 	t.Logf("as AppKit draws a new system appearance: lights %v (toolbar %v), title bar %.0fpt", run.Drawn.Main.Lights,
 		run.Drawn.Toolbar.Lights, run.Drawn.Main.Titlebar)
-	for l := range 3 {
-		if m, tb := run.Drawn.Main.Lights[l], run.Drawn.Toolbar.Lights[l]; !near(m[0], tb[0]) || !near(m[1], tb[1]) {
-			t.Errorf("as AppKit draws a new system appearance, traffic light %d is at %v (x, y from the top left); the toolbar had it at %v",
-				l+1, m, tb)
-		}
-	}
+	checkLights("as AppKit draws a new system appearance", run.Drawn.Main, run.Drawn.Toolbar)
 	for _, p := range run.Presses {
 		t.Logf("a first press %.0fpt below the top, another app in front: %d window drags (plain %d, toolbar %d)", p.Y, p.Main, p.Plain, p.Toolbar)
 		if p.Main < 0 || p.Plain < 0 || p.Toolbar < 0 {
@@ -219,10 +226,20 @@ func init() {
 		m.TitleBar = tb
 		return app.Window.NewWithOptions(application.WebviewWindowOptions{URL: "/", Width: 900, Height: 600, Hidden: true, Mac: m})
 	}
-	wins := []*application.WebviewWindow{main, ref(application.MacTitleBarHidden), ref(application.MacTitleBarHiddenInset)}
+	// The running system, regardless of the SDK stamped on this process.
+	version, err := unix.Sysctl("kern.osproductversion")
+	if err != nil {
+		panic(err)
+	}
+	run := titlebarRun{MacOS15: strings.HasPrefix(version, "15.")}
+	toolbar := application.MacTitleBarHiddenInset
+	if run.MacOS15 {
+		toolbar = application.MacTitleBarHiddenInsetUnified
+	}
+	wins := []*application.WebviewWindow{main, ref(application.MacTitleBarHidden), ref(toolbar)}
 	started := make(chan struct{})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		plainTitlebar(main) // as Run does, before the window is first shown
+		plainTitlebar(main) // as reveal does, before the window is first shown
 		close(started)
 	})
 	each := func(f func(i int, w *application.WebviewWindow)) {
@@ -234,7 +251,6 @@ func init() {
 	}
 	go func() {
 		<-started
-		var run titlebarRun
 		measure := func(name string) {
 			time.Sleep(time.Second)
 			var s [3]windowshape.Shape
